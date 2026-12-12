@@ -263,7 +263,7 @@ def main():
     export_p = subparsers.add_parser("export", help="Export saved inventory to an Excel insurance schedule")
     export_p.add_argument("--format", choices=["xlsx"], default="xlsx")
     export_p.add_argument("--output", default="./data/exports/inventory_insurance_schedule.xlsx")
-    export_p.add_argument("--db-path", default="./data/inventory.db")
+    export_p.add_argument("--db-path", help="Override configured SQLite database path")
 
     # Reconcile
     recon_p = subparsers.add_parser("reconcile", help="Reconcile visual detections against parsed receipts")
@@ -293,7 +293,8 @@ def main():
         from .storage.xlsx_exporter import export_inventory_database_xlsx
 
         try:
-            export_inventory_database_xlsx(args.db_path, args.output)
+            db_path = args.db_path or load_config().get("storage", {}).get("db_path") or "./data/inventory.db"
+            export_inventory_database_xlsx(db_path, args.output)
         except (OSError, ValueError, sqlite3.Error) as exc:
             parser.error(f"Could not export inventory: {exc}")
         print(f"Excel schedule exported to {args.output}")

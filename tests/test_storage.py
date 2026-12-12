@@ -228,3 +228,40 @@ def test_cli_xlsx_does_not_create_a_missing_database(tmp_path, monkeypatch):
     assert error.value.code == 2
     assert not source.exists()
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("has_config", "explicit", "expected_name"),
+    [
+        (True, False, "Configured fixture"),
+        (True, True, "Default-location fixture"),
+        (False, False, "Default-location fixture"),
+    ],
+)
+def test_cli_xlsx_resolves_inventory_path(tmp_path, monkeypatch, has_config, explicit, expected_name):
+    monkeypatch.chdir(tmp_path)
+    default = tmp_path / "data" / "inventory.db"
+    configured = tmp_path / "configured" / "inventory.db"
+    for path, name in ((default, "Default-location fixture"), (configured, "Configured fixture")):
+        db = InventoryDatabase(str(path))
+        db.save_item({"item_name": name, "estimated_replacement_value_usd": 12.125})
+    if has_config:
+        config = tmp_path / "config"
+        config.mkdir()
+        (config / "default_config.yaml").write_text("storage:\n  db_path: ./configured/inventory.db\n", encoding="utf-8")
+
+    baseline = {path: path.read_bytes() for path in (default, configured)}
+    output = tmp_path / "schedule.xlsx"
+    args = ["inventory-ai", "export", "--output", str(output)]
+    if explicit:
+        args.extend(["--db-path", str(default)])
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+
+    book = load_workbook(output, read_only=True)
+    try:
+        assert book["Asset Schedule"]["B2"].value == expected_name
+        assert book["Summary"]["B4"].value == 12.125
+    finally:
+        book.close()
+    assert {path: path.read_bytes() for path in baseline} == baseline
