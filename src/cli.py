@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -258,6 +259,12 @@ def main():
     p_rej.add_argument("proposal_id", type=int)
     p_rej.add_argument("--db-path", type=str, default=None)
 
+    # Export a saved inventory without running reconciliation.
+    export_p = subparsers.add_parser("export", help="Export saved inventory to an Excel insurance schedule")
+    export_p.add_argument("--format", choices=["xlsx"], default="xlsx")
+    export_p.add_argument("--output", default="./data/exports/inventory_insurance_schedule.xlsx")
+    export_p.add_argument("--db-path", help="Override configured SQLite database path")
+
     # Reconcile
     recon_p = subparsers.add_parser("reconcile", help="Reconcile visual detections against parsed receipts")
     recon_p.add_argument("--threshold", type=float, default=0.65, help="Fuzzy matching threshold (0.0 to 1.0)")
@@ -281,6 +288,16 @@ def main():
 
     if args.command == "demo" or not args.command:
         run_demo()
+
+    elif args.command == "export":
+        from .storage.xlsx_exporter import export_inventory_database_xlsx
+
+        try:
+            db_path = args.db_path or load_config().get("storage", {}).get("db_path") or "./data/inventory.db"
+            export_inventory_database_xlsx(db_path, args.output)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.error(f"Could not export inventory: {exc}")
+        print(f"Excel schedule exported to {args.output}")
 
     elif args.command == "serve":
         from web.server import start_server
