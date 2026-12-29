@@ -9,7 +9,7 @@ from src.receipts.parsers.microcenter import MicroCenterReceiptParser
 from src.receipts.parsers.bestbuy import BestBuyReceiptParser
 from src.receipts.parsers.direct_oem import DirectOEMReceiptParser
 from src.receipts.parsers.bike_shops import BikeShopReceiptParser
-from src.receipts.parser_registry import parse_receipt_text
+from src.receipts.parser_registry import normalize_merchant, parse_receipt_text
 
 
 def test_amazon_parser():
@@ -103,3 +103,138 @@ def test_parse_receipt_text_convenience():
     assert receipt.merchant == "Micro Center"
     assert len(receipt.items) == 1
     assert "Core i9-14900K" in receipt.items[0].name
+
+
+def test_newegg_html_order_with_subject_number():
+    body = """
+    <h2>Order details</h2>
+    <div>Example Graphics Card</div>
+    <div>Item #: TEST-GPU-1</div><div>S/N: SAMPLE-CARD</div>
+    <div>Qty: 1</div><div>Unit Price: $1,249.00</div>
+    <div>Subtotal: $1,249.00</div><div>Grand Total: $1,310.00</div>
+    """
+    receipt = parse_receipt_text(
+        body, sender="Newegg.com Orders <example@shop.invalid>", subject="Order # DEMO-01 confirmed",
+        date="2025-04-02T12:00:00", message_id="example-email"
+    )
+    assert receipt.merchant == "Newegg"
+    assert receipt.order_number == "DEMO-01"
+    assert receipt.source_message_id == "example-email"
+    assert receipt.purchase_date == "2025-04-02"
+    assert receipt.total_usd == 1310.00
+    assert len(receipt.items) == 1
+    item = receipt.items[0]
+    assert (item.name, item.sku, item.serial_number) == ("Example Graphics Card", "TEST-GPU-1", "SAMPLE-CARD")
+    assert item.price_usd == 1249.00
+
+
+@pytest.mark.parametrize("label", ["Item #:", "Item #", "SKU"])
+def test_newegg_order_with_labels_and_values_in_separate_cells(label):
+    body = f"""
+    <table>
+      <tr><td>Newegg</td></tr>
+      <tr><td>Order #:</td><td>DEMO-04</td></tr>
+      <tr><td>Example Cable</td></tr>
+      <tr><td>{label}</td><td>SKU-GREEN</td></tr>
+      <tr><td>Qty:</td><td>2</td><td>Unit Price:</td><td>$12.00</td></tr>
+      <tr><td>Serial Number:</td><td>SAMPLE-GREEN</td></tr>
+      <tr><td>Total:</td><td>$24.00</td></tr>
+    </table>
+    """
+    receipt = parse_receipt_text(body)
+    assert (receipt.order_number, receipt.total_usd) == ("DEMO-04", 24.00)
+    cable, = receipt.items
+    assert (cable.name, cable.sku, cable.serial_number) == ("Example Cable", "SKU-GREEN", "SAMPLE-GREEN")
+    assert (cable.quantity, cable.price_usd) == (2, 12.00)
+
+
+def test_newegg_split_item_name_without_sku_starts_a_new_item():
+    body = """
+    <table>
+      <tr><td>Newegg Order # DEMO-06</td></tr>
+      <tr><td>Item: NVIDIA GeForce Example Card</td></tr>
+      <tr><td>S/N:</td><td></td></tr>
+      <tr><td>SKU</td><td>TEST-GPU-2</td></tr>
+      <tr><td>Unit Price:</td><td>$100.00</td></tr>
+      <tr><td>Item:</td><td>Example Display</td></tr>
+      <tr><td>Serial Number:</td><td>SAMPLE-DISPLAY</td></tr>
+      <tr><td>Price:</td><td>$50.00</td></tr>
+    </table>
+    """
+    receipt = parse_receipt_text(body)
+    assert receipt.merchant == "Newegg"
+    card, display = receipt.items
+    assert (card.name, card.sku, card.serial_number) == ("NVIDIA GeForce Example Card", "TEST-GPU-2", None)
+    assert (display.name, display.sku, display.serial_number) == ("Example Display", None, "SAMPLE-DISPLAY")
+    assert (card.price_usd, display.price_usd) == (100.0, 50.0)
+
+
+def test_newegg_text_order_keeps_details_with_each_item():
+    body = """
+    NEWEGG.COM
+    Sales Order Number: DEMO-02
+
+    Item: NVIDIA Example Card
+    SKU: TEST-GPU-2
+    Unit Price: $100.00
+    Quantity: 2
+
+    Item: Example Display
+    Item #: TEST-SCREEN
+    Serial Number: SAMPLE-DISPLAY
+    Price: $50.00
+
+    Shipping: $5.00
+    Order Total: $255.00
+    """
+    receipt = parse_receipt_text(body)
+    assert receipt.merchant == "Newegg"
+    assert receipt.order_number == "DEMO-02"
+    assert receipt.total_usd == 255.00
+    card, display = receipt.items
+    assert (card.name, card.quantity, card.price_usd) == ("NVIDIA Example Card", 2, 100.00)
+    assert (card.sku, card.serial_number) == ("TEST-GPU-2", None)
+    assert (display.name, display.quantity, display.price_usd) == ("Example Display", 1, 50.00)
+    assert (display.sku, display.serial_number) == ("TEST-SCREEN", "SAMPLE-DISPLAY")
+
+
+@pytest.mark.parametrize("sku_position", [1, 2, 3])
+def test_newegg_split_detail_before_sku_is_not_a_product(sku_position):
+    details = ["Qty:\n2", "Serial Number:\nSAMPLE-X", "Price:\n$22.00"]
+    details.insert(sku_position, "SKU: TEST-ITEM")
+    body = "\n".join(["Newegg Order # DEMO-07", "Item: Sample Device", *details])
+    item, = parse_receipt_text(body).items
+    assert (item.name, item.sku, item.serial_number) == ("Sample Device", "TEST-ITEM", "SAMPLE-X")
+    assert (item.quantity, item.price_usd) == (2, 22.0)
+
+
+def test_newegg_blank_serial_does_not_consume_the_next_product():
+    body = """
+    Newegg Order # DEMO-05
+    Cable
+    Item #: TEST-CABLE
+    Price: $12.00
+    S/N:
+    Adapter
+    Item #: TEST-ADAPTER
+    Price: $5.00
+    """
+    cable, adapter = parse_receipt_text(body).items
+    assert cable.serial_number is None
+    assert (adapter.name, adapter.sku) == ("Adapter", "TEST-ADAPTER")
+
+
+@pytest.mark.parametrize("pricing", ["Qty: 2   Unit Price: $12.45", "Quantity: 2\n$12.45"])
+def test_newegg_compact_pricing_with_empty_serial(pricing):
+    body = f"Newegg\nOrder #: DEMO-03\nItem: Example Cable\nSKU: TEST-CABLE\nS/N:\n{pricing}\nTotal: $24.90"
+    receipt = parse_receipt_text(body)
+    assert receipt.order_number == "DEMO-03"
+    cable, = receipt.items
+    assert cable.quantity == 2
+    assert cable.price_usd == 12.45
+    assert cable.serial_number is None
+
+
+def test_newegg_alias_and_unrelated_mail():
+    assert normalize_merchant("NEWEGG.com Store") == "Newegg"
+    assert parse_receipt_text("Newegg weekly deals", subject="Weekly newsletter") is None
