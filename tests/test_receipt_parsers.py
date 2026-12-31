@@ -9,7 +9,7 @@ from src.receipts.parsers.microcenter import MicroCenterReceiptParser
 from src.receipts.parsers.bestbuy import BestBuyReceiptParser
 from src.receipts.parsers.direct_oem import DirectOEMReceiptParser
 from src.receipts.parsers.bike_shops import BikeShopReceiptParser
-from src.receipts.parser_registry import normalize_merchant, parse_receipt_text
+from src.receipts.parser_registry import ReceiptParserRegistry, normalize_merchant, parse_receipt_text
 
 
 def test_amazon_parser():
@@ -208,14 +208,15 @@ def test_newegg_split_detail_before_sku_is_not_a_product(sku_position):
     assert (item.quantity, item.price_usd) == (2, 22.0)
 
 
-def test_newegg_blank_serial_does_not_consume_the_next_product():
-    body = """
+@pytest.mark.parametrize("first", ["Cable\nItem #: TEST-CABLE", "Item: Cable"])
+@pytest.mark.parametrize("second", ["Adapter", "Item:\nAdapter"])
+def test_newegg_blank_serial_does_not_consume_the_next_product(first, second):
+    body = f"""
     Newegg Order # DEMO-05
-    Cable
-    Item #: TEST-CABLE
+    {first}
     Price: $12.00
     S/N:
-    Adapter
+    {second}
     Item #: TEST-ADAPTER
     Price: $5.00
     """
@@ -224,7 +225,7 @@ def test_newegg_blank_serial_does_not_consume_the_next_product():
     assert (adapter.name, adapter.sku) == ("Adapter", "TEST-ADAPTER")
 
 
-@pytest.mark.parametrize("pricing", ["Qty: 2   Unit Price: $12.45", "Quantity: 2\n$12.45"])
+@pytest.mark.parametrize("pricing", ["Qty: 2   Unit Price: $12.45", "Qty: 2   Price: $12.45", "Quantity: 2\n$12.45"])
 def test_newegg_compact_pricing_with_empty_serial(pricing):
     body = f"Newegg\nOrder #: DEMO-03\nItem: Example Cable\nSKU: TEST-CABLE\nS/N:\n{pricing}\nTotal: $24.90"
     receipt = parse_receipt_text(body)
@@ -233,6 +234,59 @@ def test_newegg_compact_pricing_with_empty_serial(pricing):
     assert cable.quantity == 2
     assert cable.price_usd == 12.45
     assert cable.serial_number is None
+
+
+@pytest.mark.parametrize("label", ["Price", "Total"])
+def test_newegg_empty_serial_before_colonless_amount(label):
+    price = "<td>Price: $8.00</td>" if label == "Total" else ""
+    total = "<td>Total: $8.00</td>" if label == "Price" else ""
+    body = f"""
+    <table>
+      <tr><td>Newegg Order # DEMO-08</td></tr>
+      <tr><td>Item: Cable</td>{price}<td>S/N:</td><td></td>
+          <td>{label}</td><td>$8.00</td>{total}</tr>
+    </table>
+    """
+    receipt = parse_receipt_text(body)
+    cable, = receipt.items
+    assert (receipt.merchant, receipt.order_number, cable.name) == ("Newegg", "DEMO-08", "Cable")
+    assert (cable.serial_number, cable.price_usd, receipt.total_usd) == (None, 8.0, 8.0)
+
+
+def test_newegg_forwarded_order_takes_precedence_over_manufacturer():
+    body = "Newegg Order # DEMO-09\nItem: NVIDIA GeForce Example Card\nPrice: $99.00"
+    receipt = ReceiptParserRegistry().parse_email(
+        "example", "2025-04-01", "Forwarder <sender@example.invalid>", "Fwd: Order", body
+    )
+    assert receipt.merchant == "Newegg"
+    assert receipt.order_number == "DEMO-09"
+
+
+@pytest.mark.parametrize("prefix", ["", "Item:\n"])
+def test_newegg_aspect_ratio_in_product_name(prefix):
+    body = f'Newegg Order # DEMO-10\n{prefix}27" 16:9 4K Monitor\nSKU: TEST-SCREEN\nPrice: $89.99'
+    monitor, = parse_receipt_text(body).items
+    assert monitor.name == '27" 16:9 4K Monitor'
+
+
+@pytest.mark.parametrize("field", ["Price:$8.00\nQty:2", "Qty:2\nPrice:$8.00"])
+def test_newegg_compact_fields_before_sku_are_not_titles(field):
+    body = f"Newegg Order # DEMO-12\nItem: Cable\n{field}\nSKU: TEST-CABLE"
+    cable, = parse_receipt_text(body).items
+    assert (cable.name, cable.quantity, cable.price_usd, cable.sku) == ("Cable", 2, 8.0, "TEST-CABLE")
+
+
+def test_newegg_split_order_number_and_inline_serial_without_colons():
+    body = """
+    <table>
+      <tr><td>Newegg</td><td>Order Number</td><td>DEMO-11</td></tr>
+      <tr><td>Item: Cable</td><td>Serial # SAMPLE-X</td><td>Price: $8.00</td></tr>
+    </table>
+    """
+    receipt = parse_receipt_text(body)
+    assert receipt.order_number == "DEMO-11"
+    cable, = receipt.items
+    assert cable.serial_number == "SAMPLE-X"
 
 
 def test_newegg_alias_and_unrelated_mail():
