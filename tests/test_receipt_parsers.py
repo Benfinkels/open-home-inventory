@@ -36,6 +36,96 @@ def test_amazon_parser():
     assert receipt.items[0].price_usd == 579.99
 
 
+def test_costco_order_preserves_item_numbers_and_unit_prices():
+    receipt = parse_receipt_text("""
+    Costco.com Order Confirmation
+    Order Number: TEST-90421
+    Apple test display
+    Item # 0042001
+    Quantity: 2
+    Price: $1,020.00
+    Desk lamp
+    Item Number: 750003
+    Qty: 1
+    Unit Price: $35.50
+    Subtotal: $2,075.50
+    Tax: $100.00
+    Order Total: $2,175.50
+    """, date="2025-01-07T10:00:00", message_id="synthetic-costco")
+
+    assert receipt.merchant == "Costco"
+    assert receipt.order_number == "TEST-90421"
+    assert receipt.total_usd == 2175.50
+    assert receipt.purchase_date == "2025-01-07"
+    assert receipt.source_message_id == "synthetic-costco"
+    assert [(i.name, i.sku, i.quantity, i.price_usd) for i in receipt.items] == [
+        ("Apple test display", "0042001", 2, 1020.00),
+        ("Desk lamp", "750003", 1, 35.50),
+    ]
+
+
+def test_costco_order_with_split_table_cells():
+    receipt = parse_receipt_text("""
+    <table>
+      <tr><td>Folding table</td><td>Item #</td><td>800009</td></tr>
+      <tr><td>Qty</td><td>2</td><td>Unit Price</td><td>$45.00</td></tr>
+      <tr><td>Total</td><td>$90.00</td></tr>
+    </table>
+    """, sender="Costco Wholesale", subject="Order # TEST-0042")
+
+    assert receipt.order_number == "TEST-0042"
+    assert receipt.total_usd == 90.00
+    assert len(receipt.items) == 1
+    item = receipt.items[0]
+    assert (item.name, item.sku, item.quantity, item.price_usd) == ("Folding table", "800009", 2, 45.00)
+
+
+def test_costco_html_without_sender():
+    receipt = parse_receipt_text("""
+    <div>Costco Wholesale</div>
+    <div>Order Number: TEST-0008</div>
+    <div>Work light</div><div>Item # 005204</div>
+    <div>Price: $35.00</div><div>Order Total: $35.00</div>
+    """)
+    assert receipt.order_number == "TEST-0008"
+    assert receipt.merchant == "Costco"
+    assert receipt.items[0].name == "Work light"
+
+
+def test_costco_missing_price_does_not_borrow_from_next_item():
+    receipt = parse_receipt_text("""
+    Costco Order # TEST-0007
+    Lamp shade
+    Item # 001234
+    Desk lamp
+    Item # 001235
+    Price: $24.00
+    Order Total: $24.00
+    """)
+    assert [(i.name, i.price_usd) for i in receipt.items] == [("Lamp shade", 0.0), ("Desk lamp", 24.00)]
+
+
+def test_costco_mention_does_not_change_amazon_order():
+    receipt = parse_receipt_text("""
+    Amazon Order
+    1 of: Costco guidebook
+    Order Total: $18.50
+    """)
+    assert receipt.merchant == "Amazon"
+    assert receipt.items[0].name == "Costco guidebook"
+
+
+def test_costco_receipt_without_order_number_uses_fallback():
+    receipt = parse_receipt_text("""
+    Costco Wholesale
+    Folding table
+    Item # 800009
+    Total: $45.00
+    """)
+    assert receipt.order_number.startswith("GEN-")
+    assert receipt.merchant == "Costco"
+
+
 def test_microcenter_parser():
     parser = MicroCenterReceiptParser()
     sender = "e-receipt@microcenter.com"
