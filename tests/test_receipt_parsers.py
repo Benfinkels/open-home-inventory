@@ -292,3 +292,123 @@ def test_newegg_split_order_number_and_inline_serial_without_colons():
 def test_newegg_alias_and_unrelated_mail():
     assert normalize_merchant("NEWEGG.com Store") == "Newegg"
     assert parse_receipt_text("Newegg weekly deals", subject="Weekly newsletter") is None
+
+
+@pytest.mark.parametrize("sender", ["", "Forwarder <example@forward.invalid>"])
+def test_newegg_forwarded_subject_can_identify_a_receipt(sender):
+    receipt = parse_receipt_text(
+        "Order # DEMO-13\nItem: NVIDIA GeForce Example\nPrice:$12.00",
+        sender=sender, subject="Fwd: Your Newegg order",
+    )
+    assert (receipt.merchant, receipt.order_number) == ("Newegg", "DEMO-13")
+
+
+@pytest.mark.parametrize("sender, merchant", [
+    ("NVIDIA Online Store <orders@nvidia.com>", "NVIDIA"),
+    ("B&H Photo <orders@example.invalid>", "B&H Photo"),
+])
+def test_newegg_price_comparison_does_not_override_sender(sender, merchant):
+    receipt = parse_receipt_text(
+        "Order Number: 123\nItem: Cable\nPrice: $4.00\nPrice matched against Newegg",
+        sender=sender,
+    )
+    assert receipt.merchant == merchant
+
+
+def test_newegg_hidden_html_is_not_a_merchant_hint():
+    receipt = parse_receipt_text("""
+        <head><style>.newegg {}</style></head>
+        <div>Order # DEMO-14</div><div>Item: Cable</div><div>Price: $4.00</div>
+        <!-- Newegg --><a href="/compare/newegg">Compare</a>
+    """)
+    assert receipt.merchant != "Newegg"
+
+
+@pytest.mark.parametrize("detail", ["Sold by: Newegg", "Condition: New", "Model: TEST", "In stock"])
+def test_newegg_detail_before_sku_preserves_the_product(detail):
+    receipt = parse_receipt_text(
+        f"Newegg Order # DEMO-15\nItem: Example Monitor\n{detail}\nSKU: TEST-M\nPrice: $75.00"
+    )
+    item, = receipt.items
+    assert (item.name, item.sku, item.price_usd) == ("Example Monitor", "TEST-M", 75.0)
+
+
+def test_newegg_ends_the_last_product_before_summary_and_recommendations():
+    receipt = parse_receipt_text("""
+        Newegg Order # DEMO-16
+        Item: Cable
+        Price:$8.00
+        Total Quantity: 5
+        Order Total: $8.00
+        Have your Serial Number: ready for returns
+        Item Number required for returns.
+        Recommended for you:
+        Item: Protection Plan
+        Price: $19.99
+    """)
+    item, = receipt.items
+    assert (item.name, item.quantity, item.serial_number, item.sku) == ("Cable", 1, None, None)
+
+
+@pytest.mark.parametrize("label", ["Order Total", "Grand Total"])
+def test_newegg_prefers_the_order_total_over_item_totals(label):
+    receipt = parse_receipt_text(f"""
+        Newegg Order # DEMO-17
+        Item: Cable
+        Qty:2 Price:$8.00
+        Total: $16.00
+        Item: Adapter
+        Price: $10.00
+        Subtotal: $26.00    {label}: $28.00
+    """)
+    assert [item.name for item in receipt.items] == ["Cable", "Adapter"]
+    assert receipt.total_usd == 28.00
+
+
+def test_newegg_does_not_take_a_price_from_footer_text():
+    receipt = parse_receipt_text("""
+        Newegg Order # DEMO-18
+        Item: Cable
+        Price: $8.00
+        Item: Unpriced adapter
+        Shipping: $0.00
+        Promo Protection Plan Unit Price: $19.99
+    """)
+    assert [item.name for item in receipt.items] == ["Cable"]
+
+
+def test_newegg_split_price_before_sku_preserves_the_next_product():
+    receipt = parse_receipt_text("""
+        Newegg Order # DEMO-19
+        Item: Cable
+        Price:
+        $5.00
+        SKU: TEST-C
+        Adapter
+        SKU: TEST-A
+        Price: $6.00
+        Total: $11.00
+        Item: Extended Protection Plan
+        Price: $2.00
+    """)
+    assert [(item.name, item.sku) for item in receipt.items] == [("Cable", "TEST-C"), ("Adapter", "TEST-A")]
+
+
+def test_newegg_accepts_optional_colons_and_padded_cells():
+    receipt = parse_receipt_text(
+        "Item: Cable\nSKU   :   QTY-4\nSerial #   SERIAL-X\nQty   2   Price   $3.50\nTotal   $7.00",
+        sender="Newegg", subject="Order #   DEMO-20",
+    )
+    item, = receipt.items
+    assert (receipt.order_number, receipt.total_usd) == ("DEMO-20", 7.0)
+    assert (item.sku, item.serial_number, item.quantity, item.price_usd) == ("QTY-4", "SERIAL-X", 2, 3.5)
+
+
+@pytest.mark.parametrize("row", ["SKU: TEST-B   Qty: 2\nPrice: $4.00", "SKU: TEST-B\nUnit Price: $4.00   Qty: 2"])
+def test_newegg_forwarded_receipt_with_inline_quantity(row):
+    receipt = parse_receipt_text(
+        f"View in browser\nNewegg Order # DEMO-21\nItem:\nShipping Labels\nShipping Method: Ground\n{row}",
+        sender="Forwarder", subject="Fwd: Order confirmation",
+    )
+    item, = receipt.items
+    assert (item.name, item.sku, item.price_usd, item.quantity) == ("Shipping Labels", "TEST-B", 4.00, 2)
