@@ -167,8 +167,8 @@ def parse_receipt_text(
     inferred_subject = subject
 
     if not inferred_sender:
-        lower_text = text.lower()
-        if re.search(r"^\s*costco(?:\.com| wholesale)?(?:\s+order\b|\s*$)", lower_text, re.MULTILINE):
+        lower_text = strip_html(text).lower()
+        if CostcoReceiptParser.matches_header(subject, lower_text):
             inferred_sender = "Costco"
         elif "micro center" in lower_text:
             inferred_sender = "Micro Center <e-receipt@microcenter.com>"

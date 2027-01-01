@@ -5,6 +5,7 @@ Best Buy, Direct OEM, and Specialty Bike Shops.
 
 import pytest
 from src.receipts.parsers.amazon import AmazonReceiptParser
+from src.receipts.parsers.costco import CostcoReceiptParser
 from src.receipts.parsers.microcenter import MicroCenterReceiptParser
 from src.receipts.parsers.bestbuy import BestBuyReceiptParser
 from src.receipts.parsers.direct_oem import DirectOEMReceiptParser
@@ -43,7 +44,9 @@ def test_costco_order_preserves_item_numbers_and_unit_prices():
     Apple test display
     Item # 0042001
     Quantity: 2
-    Price: $1,020.00
+    Original Price: $1,199.00
+    Your Price: $1,020.00
+    Total: $2,040.00
     Desk lamp
     Item Number: 750003
     Qty: 1
@@ -83,13 +86,59 @@ def test_costco_order_with_split_table_cells():
 def test_costco_html_without_sender():
     receipt = parse_receipt_text("""
     <div>Costco Wholesale</div>
+    <div>Thank you for your purchase!</div>
     <div>Order Number: TEST-0008</div>
-    <div>Work light</div><div>Item # 005204</div>
+    <div>Apple test display</div><div>Item # 005204</div>
     <div>Price: $35.00</div><div>Order Total: $35.00</div>
     """)
     assert receipt.order_number == "TEST-0008"
     assert receipt.merchant == "Costco"
-    assert receipt.items[0].name == "Work light"
+    assert receipt.items[0].name == "Apple test display"
+
+
+def test_costco_parser_stops_at_summary_and_prefers_final_grand_total():
+    parser = CostcoReceiptParser()
+    body = """
+    Order # TEST-0012
+    Lamp
+    Item # 001230
+    Total Quantity: 5
+    Shipping Price: $9.99
+    Order Total: $39.99
+    Grand Total: $49.99
+    Total: $9.99
+    Qty: 8
+    Price: $7.00
+    """
+    receipt = parser.parse("msg-test", "2025-01-07", "Costco", "", body)
+    assert receipt.notes == "Parsed via CostcoReceiptParser"
+    assert receipt.total_usd == 49.99
+    assert [(i.name, i.quantity, i.price_usd) for i in receipt.items] == [("Lamp", 1, 0.0)]
+
+
+def test_costco_product_names_can_start_with_summary_words():
+    receipt = parse_receipt_text("""
+    Costco Order # TEST-503
+    Total Gym XLS
+    Item # 001230
+    Qty: 2  Unit Price: $24.99
+    Shipping Labels
+    Item # 001231 Qty: 3 Price: $4.99
+    """)
+    assert [(i.name, i.quantity, i.price_usd) for i in receipt.items] == [
+        ("Total Gym XLS", 2, 24.99), ("Shipping Labels", 3, 4.99)
+    ]
+
+
+@pytest.mark.parametrize("number", ["-123", "123-", "TEST--123", "TEST", "123_"])
+def test_costco_rejects_incomplete_order_numbers(number):
+    body = f"Order #: {number}\nLamp\nItem # 001230"
+    assert CostcoReceiptParser().parse("msg-test", "2025-01-07", "Costco", "", body) is None
+
+
+def test_costco_item_needs_a_product_name():
+    body = "Order Number: TEST-55555\nItem # 1234567\nPrice: $20.00\nItem # 7654321"
+    assert CostcoReceiptParser().parse("msg-test", "2025-01-07", "Costco", "", body) is None
 
 
 def test_costco_missing_price_does_not_borrow_from_next_item():
@@ -113,6 +162,18 @@ def test_costco_mention_does_not_change_amazon_order():
     """)
     assert receipt.merchant == "Amazon"
     assert receipt.items[0].name == "Costco guidebook"
+
+
+def test_costco_reference_does_not_override_an_explicit_sender():
+    sender = "Amazon.com"
+    body = "Replaces item from Costco order\nOrder Number: TEST-12\nLamp\nItem # 001230"
+    parser = CostcoReceiptParser()
+    assert parser.can_parse("Costco Wholesale", "", body)
+    assert parser.can_parse("", "Costco.com order confirmation", body)
+    assert not parser.can_parse(sender, "Costco.com order confirmation", body)
+    assert not parser.can_parse(sender, "", body)
+    assert not parser.can_parse("", "", body)
+    assert parse_receipt_text(body, sender=sender).merchant == "Amazon"
 
 
 def test_costco_receipt_without_order_number_uses_fallback():
