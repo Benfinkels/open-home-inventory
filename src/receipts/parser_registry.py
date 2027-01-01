@@ -6,6 +6,7 @@ from .parsers.base import BaseReceiptParser, ParsedReceipt, ParsedItem
 from .parsers.amazon import AmazonReceiptParser
 from .parsers.bestbuy import BestBuyReceiptParser
 from .parsers.microcenter import MicroCenterReceiptParser
+from .parsers.newegg import NeweggReceiptParser
 from .parsers.direct_oem import DirectOEMReceiptParser
 from .parsers.bike_shops import BikeShopReceiptParser
 
@@ -17,6 +18,7 @@ _MERCHANT_ALIASES = (
     ("microcenter", "Micro Center"),
     ("best buy", "Best Buy"),
     ("bestbuy", "Best Buy"),
+    ("newegg", "Newegg"),
     ("nvidia", "NVIDIA"),
     ("apple", "Apple"),
     ("zwift", "Zwift"),
@@ -111,6 +113,7 @@ class ReceiptParserRegistry:
             AmazonReceiptParser(),
             BestBuyReceiptParser(),
             MicroCenterReceiptParser(),
+            NeweggReceiptParser(),
             DirectOEMReceiptParser(),
             BikeShopReceiptParser(),
         ]
@@ -165,13 +168,15 @@ def parse_receipt_text(
     inferred_subject = subject
 
     if not inferred_sender:
-        lower_text = text.lower()
+        lower_text = strip_html(text).lower()
         if "micro center" in lower_text:
             inferred_sender = "Micro Center <e-receipt@microcenter.com>"
         elif "amazon.com" in lower_text or "amazon order" in lower_text:
             inferred_sender = "Amazon.com <auto-confirm@amazon.com>"
         elif "best buy" in lower_text:
             inferred_sender = "Best Buy <orders@bestbuy.com>"
+        elif NeweggReceiptParser.matches_header(subject, lower_text):
+            inferred_sender = "Newegg"
         elif "wheelworks" in lower_text or "lightspeed" in lower_text:
             inferred_sender = "Wheelworks <orders@wheelworks.com>"
         elif "nvidia" in lower_text:
