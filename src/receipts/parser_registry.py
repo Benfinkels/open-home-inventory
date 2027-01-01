@@ -3,6 +3,7 @@ import logging
 import re
 from typing import List, Optional
 from .parsers.base import BaseReceiptParser, ParsedReceipt, ParsedItem
+from .parsers.costco import CostcoReceiptParser
 from .parsers.amazon import AmazonReceiptParser
 from .parsers.bestbuy import BestBuyReceiptParser
 from .parsers.microcenter import MicroCenterReceiptParser
@@ -108,6 +109,7 @@ class ReceiptParserRegistry:
 
     def __init__(self):
         self.parsers: List[BaseReceiptParser] = [
+            CostcoReceiptParser(),
             AmazonReceiptParser(),
             BestBuyReceiptParser(),
             MicroCenterReceiptParser(),
@@ -165,8 +167,10 @@ def parse_receipt_text(
     inferred_subject = subject
 
     if not inferred_sender:
-        lower_text = text.lower()
-        if "micro center" in lower_text:
+        lower_text = strip_html(text).lower()
+        if CostcoReceiptParser.matches_header(subject, lower_text):
+            inferred_sender = "Costco"
+        elif "micro center" in lower_text:
             inferred_sender = "Micro Center <e-receipt@microcenter.com>"
         elif "amazon.com" in lower_text or "amazon order" in lower_text:
             inferred_sender = "Amazon.com <auto-confirm@amazon.com>"
